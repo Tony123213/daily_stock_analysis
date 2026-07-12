@@ -1,5 +1,5 @@
 import apiClient from './index';
-import { toCamelCase } from './utils';
+import { joinApiUrl, toCamelCase } from './utils';
 import type {
   AnalysisRequest,
   AnalysisResult,
@@ -162,7 +162,7 @@ export const analysisApi = {
   getTaskStreamUrl: (): string => {
     // Read API base URL from the shared client.
     const baseUrl = apiClient.defaults.baseURL || '';
-    return `${baseUrl}/api/v1/analysis/tasks/stream`;
+    return joinApiUrl(baseUrl, '/api/v1/analysis/tasks/stream');
   },
 };
 

@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+.adapter-fallback {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  color: #eef6ff;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(27, 181, 185, 0.22), transparent 32rem),
+    #07121f;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.adapter-card {
+  width: min(42rem, 100%);
+  padding: 2rem;
+  border: 1px solid rgba(148, 210, 218, 0.2);
+  border-radius: 1.25rem;
+  background: rgba(8, 26, 40, 0.86);
+  box-shadow: 0 1.5rem 5rem rgba(0, 0, 0, 0.35);
+}
+
+.adapter-eyebrow {
+  color: #62d7d8;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.adapter-card h1 {
+  margin: 0.75rem 0;
+  font-size: clamp(1.75rem, 5vw, 3rem);
+  line-height: 1.08;
+}
+
+.adapter-card p:last-child {
+  color: #9fb7c6;
+  line-height: 1.75;
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}

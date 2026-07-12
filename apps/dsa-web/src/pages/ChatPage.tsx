@@ -70,6 +70,7 @@ const ChatPage: React.FC = () => {
   const isMountedRef = useRef(true);
   const sendToastTimerRef = useRef<number | null>(null);
   const followUpHydrationTokenRef = useRef(0);
+  const followUpInputEditVersionRef = useRef(0);
   const followUpContextRef = useRef<ChatFollowUpContext | null>(null);
   const shouldStickToBottomRef = useRef(true);
   const pendingScrollBehaviorRef = useRef<ScrollBehavior>('auto');
@@ -97,8 +98,11 @@ const ChatPage: React.FC = () => {
     document.title = '问股 - DSA';
   }, []);
 
-  useEffect(() => () => {
-    isMountedRef.current = false;
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
   }, []);
 
   const {
@@ -149,14 +153,14 @@ const ChatPage: React.FC = () => {
   useEffect(() => {
     const behavior = pendingScrollBehaviorRef.current;
     const shouldAutoScroll = shouldStickToBottomRef.current;
-    if (!shouldAutoScroll) {
-      if (messages.length > 0 || progressSteps.length > 0 || loading) {
-        setShowJumpToBottom(true);
-      }
-      return;
-    }
-
     const frame = window.requestAnimationFrame(() => {
+      if (!shouldAutoScroll) {
+        if (messages.length > 0 || progressSteps.length > 0 || loading) {
+          setShowJumpToBottom(true);
+        }
+        return;
+      }
+
       scrollToBottom(behavior);
       pendingScrollBehaviorRef.current = loading ? 'auto' : 'smooth';
     });
@@ -266,14 +270,23 @@ const ChatPage: React.FC = () => {
     }
 
     const hydrationToken = ++followUpHydrationTokenRef.current;
-    setInput(buildFollowUpPrompt(stock, name));
+    const inputEditVersion = followUpInputEditVersionRef.current;
+    const prompt = buildFollowUpPrompt(stock, name);
     followUpContextRef.current = {
       stock_code: stock,
       stock_name: name,
     };
-    if (recordId !== undefined) {
-      setIsFollowUpContextLoading(true);
-    }
+    void Promise.resolve().then(() => {
+      if (!isMountedRef.current || followUpHydrationTokenRef.current !== hydrationToken) {
+        return;
+      }
+      if (followUpInputEditVersionRef.current === inputEditVersion) {
+        setInput(prompt);
+      }
+      if (recordId !== undefined) {
+        setIsFollowUpContextLoading(true);
+      }
+    });
     void resolveChatFollowUpContext({
       stockCode: stock,
       stockName: name,
@@ -1018,7 +1031,10 @@ const ChatPage: React.FC = () => {
               <div className="flex items-end gap-3">
                 <textarea
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => {
+                    followUpInputEditVersionRef.current += 1;
+                    setInput(e.target.value);
+                  }}
                   onKeyDown={handleKeyDown}
                   placeholder="例如：分析 600519 / 茅台现在适合买入吗？ (Enter 发送, Shift+Enter 换行)"
                   disabled={loading}

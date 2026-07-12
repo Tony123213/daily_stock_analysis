@@ -99,6 +99,35 @@ class SystemConfigApiTestCase(unittest.TestCase):
         add_auth_middleware(app)
         return app
 
+    def test_channel_request_models_are_not_tests_and_keep_openapi_contract(self) -> None:
+        self.assertFalse(TestLLMChannelRequest.__test__)
+        self.assertFalse(TestNotificationChannelRequest.__test__)
+
+        llm_schema = TestLLMChannelRequest.model_json_schema()
+        notification_schema = TestNotificationChannelRequest.model_json_schema()
+        self.assertEqual(
+            set(llm_schema["properties"]),
+            {"name", "protocol", "base_url", "api_key", "models", "enabled", "timeout_seconds", "capability_checks"},
+        )
+        self.assertEqual(llm_schema["properties"]["timeout_seconds"]["default"], 20.0)
+        self.assertEqual(
+            set(notification_schema["properties"]),
+            {"channel", "items", "mask_token", "title", "content", "timeout_seconds"},
+        )
+        self.assertEqual(notification_schema["required"], ["channel"])
+
+        app = FastAPI()
+        app.include_router(system_config.router, prefix="/api/v1/system")
+        openapi = app.openapi()
+        self.assertEqual(
+            openapi["paths"]["/api/v1/system/config/llm/test-channel"]["post"]["requestBody"]["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/TestLLMChannelRequest"},
+        )
+        self.assertEqual(
+            openapi["paths"]["/api/v1/system/config/notification/test-channel"]["post"]["requestBody"]["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/TestNotificationChannelRequest"},
+        )
+
     def test_get_config_returns_raw_secret_value(self) -> None:
         payload = system_config.get_system_config(include_schema=True, service=self.service).model_dump(by_alias=True)
         item_map = {item["key"]: item for item in payload["items"]}

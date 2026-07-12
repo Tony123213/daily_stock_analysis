@@ -61,11 +61,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<ParsedApiError | null>(null);
 
-  const fetchStatus = useCallback(async () => {
+  const fetchStatus = useCallback(async (isCurrent: () => boolean = () => true) => {
     setIsLoading(true);
     setLoadError(null);
     try {
       const status = await authApi.getStatus();
+      if (!isCurrent()) return;
       setAuthEnabled(status.authEnabled);
       setLoggedIn(status.loggedIn);
       setPasswordSet(status.passwordSet ?? false);
@@ -79,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         useStockPoolStore.getState().resetDashboardState();
       }
     } catch (err) {
+      if (!isCurrent()) return;
       setLoadError(getParsedApiError(err));
       setAuthEnabled(false);
       setLoggedIn(false);
@@ -91,12 +93,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       useStockPoolStore.getState().setHistoryAllUsers?.(false);
       useStockPoolStore.getState().resetDashboardState();
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void fetchStatus();
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void fetchStatus(() => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [fetchStatus]);
 
   const login = useCallback(

@@ -32,7 +32,17 @@ export const UserManagementCard: React.FC = () => {
   }, [isAdmin]);
 
   useEffect(() => {
-    void loadUsers();
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadUsers();
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [loadUsers]);
 
   if (!isAdmin) {

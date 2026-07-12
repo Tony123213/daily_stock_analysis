@@ -1,6 +1,6 @@
 import apiClient from './index';
-import { API_BASE_URL } from '../utils/constants';
 import { createApiError, isApiRequestError, parseApiError } from './error';
+import { joinApiUrl } from './utils';
 
 export interface ChatStreamOptions {
   signal?: AbortSignal;
@@ -87,8 +87,7 @@ export const agentApi = {
     payload: ChatStreamRequest,
     options?: ChatStreamOptions,
   ): Promise<Response> {
-    const base = API_BASE_URL || '';
-    const url = `${base}/api/v1/agent/chat/stream`;
+    const url = joinApiUrl(apiClient.defaults.baseURL, '/api/v1/agent/chat/stream');
     try {
       const response = await fetch(url, {
         method: 'POST',

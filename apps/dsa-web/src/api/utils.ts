@@ -11,3 +11,9 @@ export function toCamelCase<T>(data: unknown): T {
     }
     return camelcaseKeys(data as Record<string, unknown>, { deep: true }) as T;
 }
+
+export function joinApiUrl(baseUrl: string | undefined, path: string): string {
+    const normalizedBaseUrl = (baseUrl || '').trim().replace(/\/+$/, '');
+    const normalizedPath = `/${path.replace(/^\/+/, '')}`;
+    return `${normalizedBaseUrl}${normalizedPath}`;
+}

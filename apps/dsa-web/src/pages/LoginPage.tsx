@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, useMotionValue, useTransform, useSpring } from "motion/react";
 import { Lock, Loader2, Cpu, TrendingUp, Network, ShieldCheck } from "lucide-react";
 import { Button, Input, ParticleBackground } from '../components/common';
@@ -33,26 +33,42 @@ const LoginPage: React.FC = () => {
   const [inviteCode, setInviteCode] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | ParsedApiError | null>(null);
+  const captchaRequestIdRef = useRef(0);
 
   const isFirstTime = setupState === 'no_password' || !passwordSet;
   const isRegisterMode = mode === 'register' && !isFirstTime;
 
-  const loadCaptcha = useCallback(async () => {
+  const loadCaptcha = useCallback(async (isCurrent: () => boolean = () => true) => {
+    const requestId = captchaRequestIdRef.current + 1;
+    captchaRequestIdRef.current = requestId;
+    const isLatestRequest = () => isCurrent() && captchaRequestIdRef.current === requestId;
     try {
       const challenge = await authApi.getCaptcha();
+      if (!isLatestRequest()) return;
       setCaptchaQuestion(challenge.question);
       setCaptchaToken(challenge.captchaToken);
       setCaptchaAnswer('');
     } catch {
+      if (!isLatestRequest()) return;
       setCaptchaQuestion('验证码加载失败，请刷新重试');
       setCaptchaToken('');
     }
   }, []);
 
   useEffect(() => {
-    if (isRegisterMode) {
-      void loadCaptcha();
-    }
+    if (!isRegisterMode) return;
+
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadCaptcha(() => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [isRegisterMode, loadCaptcha]);
 
   // 3D Tilt effect values

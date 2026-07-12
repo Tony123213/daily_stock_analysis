@@ -141,11 +141,15 @@ const HomePage: React.FC = () => {
       .then((response) => {
         if (active) {
           setAnalysisSkills(response.skills);
+          setSelectedStrategyId((current) => (
+            current && !response.skills.some((skill) => skill.id === current) ? '' : current
+          ));
         }
       })
       .catch(() => {
         if (active) {
           setAnalysisSkills([]);
+          setSelectedStrategyId('');
         }
       });
 
@@ -170,12 +174,6 @@ const HomePage: React.FC = () => {
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [strategyMenuOpen]);
-
-  useEffect(() => {
-    if (selectedStrategyId && !analysisSkills.some((skill) => skill.id === selectedStrategyId)) {
-      setSelectedStrategyId('');
-    }
-  }, [analysisSkills, selectedStrategyId]);
 
   const reportLanguage = normalizeReportLanguage(selectedReport?.meta.reportLanguage);
   const reportText = getReportText(reportLanguage);
