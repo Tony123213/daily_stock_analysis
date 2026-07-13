@@ -74,4 +74,36 @@ describe('useSystemConfig', () => {
     expect(getConfig).toHaveBeenCalledTimes(1);
     expect(result.current.load).toBe(firstLoad);
   });
+
+  it('preserves dirty drafts when an earlier refresh callback applies newer server items', async () => {
+    const refreshedConfig = {
+      ...sampleConfig,
+      configVersion: 'v2',
+      items: sampleConfig.items.map((item) => ({
+        ...item,
+        value: 'SH600002',
+      })),
+    };
+    getConfig
+      .mockResolvedValueOnce(sampleConfig)
+      .mockResolvedValueOnce(refreshedConfig);
+
+    const { result } = renderHook(() => useSystemConfig());
+    const refreshAfterExternalSave = result.current.refreshAfterExternalSave;
+
+    await act(async () => {
+      await result.current.load();
+    });
+    act(() => {
+      result.current.setDraftValue('STOCK_LIST', 'SH600001');
+    });
+
+    await act(async () => {
+      await refreshAfterExternalSave([]);
+    });
+
+    expect(result.current.serverItems[0]?.value).toBe('SH600002');
+    expect(result.current.itemsByCategory.base[0]?.value).toBe('SH600001');
+    expect(result.current.hasDirty).toBe(true);
+  });
 });

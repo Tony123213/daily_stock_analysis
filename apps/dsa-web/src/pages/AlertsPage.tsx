@@ -91,10 +91,10 @@ const AlertsPage: React.FC = () => {
   const [testResult, setTestResult] = useState<AlertRuleTestResponse | null>(null);
   const rulesRequestIdRef = useRef(0);
 
-  const loadRules = useCallback(async (pageOverride?: number) => {
+  const loadRules = useCallback(async (pageOverride?: number, isCurrent: () => boolean = () => true) => {
     const requestId = rulesRequestIdRef.current + 1;
     rulesRequestIdRef.current = requestId;
-    const isLatestRequest = () => rulesRequestIdRef.current === requestId;
+    const isLatestRequest = () => isCurrent() && rulesRequestIdRef.current === requestId;
     const requestedPage = pageOverride ?? rulesPage;
     const baseQuery = {
       enabled: enabledFilterToQuery(enabledFilter),
@@ -129,40 +129,69 @@ const AlertsPage: React.FC = () => {
     }
   }, [alertTypeFilter, enabledFilter, rulesPage]);
 
-  const loadTriggers = useCallback(async () => {
+  const loadTriggers = useCallback(async (isCurrent: () => boolean = () => true) => {
     setTriggersLoading(true);
     try {
       const response = await alertsApi.listTriggers({ page: 1, pageSize: PAGE_SIZE });
+      if (!isCurrent()) return;
       setTriggers(response.items);
       setTriggersError(null);
     } catch (error) {
+      if (!isCurrent()) return;
       setTriggersError(getParsedApiError(error));
     } finally {
-      setTriggersLoading(false);
+      if (isCurrent()) {
+        setTriggersLoading(false);
+      }
     }
   }, []);
 
-  const loadNotifications = useCallback(async () => {
+  const loadNotifications = useCallback(async (isCurrent: () => boolean = () => true) => {
     setNotificationsLoading(true);
     try {
       const response = await alertsApi.listNotifications({ page: 1, pageSize: PAGE_SIZE });
+      if (!isCurrent()) return;
       setNotifications(response.items);
       setNotificationsError(null);
     } catch (error) {
+      if (!isCurrent()) return;
       setNotificationsError(getParsedApiError(error));
     } finally {
-      setNotificationsLoading(false);
+      if (isCurrent()) {
+        setNotificationsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadRules();
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadRules(undefined, () => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [loadRules]);
 
   useEffect(() => {
     if (!rulesLoaded) return;
-    void loadTriggers();
-    void loadNotifications();
+
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadTriggers(() => isActive);
+        void loadNotifications(() => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [loadNotifications, loadTriggers, rulesLoaded]);
 
   const handleCreateRule = async (payload: AlertRuleCreateRequest) => {

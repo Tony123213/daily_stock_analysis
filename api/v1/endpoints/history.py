@@ -211,7 +211,7 @@ def delete_history_records(
 )
 def get_history_detail(
     record_id: str,
-    request: Request,
+    request: Request = None,
     db_manager: DatabaseManager = Depends(get_database_manager)
 ) -> AnalysisReport:
     """
@@ -222,6 +222,7 @@ def get_history_detail(
     
     Args:
         record_id: 分析历史记录主键 ID（整数）或 query_id（字符串）
+        request: FastAPI 注入的请求；直接内部调用可省略
         db_manager: 数据库管理器依赖
         
     Returns:
@@ -248,7 +249,8 @@ def get_history_detail(
         # 从 context_snapshot 中提取价格信息
         # 注意：使用 `is None` 而非 `or`，避免把 0.0（平盘）误判为缺失值；
         # 同时不混用 `change_60d`（60 日累计涨跌幅）作为日内 change_pct 的兜底。
-        current_user = getattr(request.state, "current_user", None) or {}
+        request_state = getattr(request, "state", None)
+        current_user = getattr(request_state, "current_user", None) or {}
         if current_user and current_user.get("role") != "admin" and result.get("user_id") != current_user.get("id"):
             raise HTTPException(
                 status_code=404,

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { authApi } from '../../api/auth';
 import { getParsedApiError, isParsedApiError, type ParsedApiError } from '../../api/error';
 import { useAuth } from '../../hooks';
@@ -20,6 +20,7 @@ function createNextModeLabel(authEnabled: boolean, desiredEnabled: boolean) {
 export const AuthSettingsCard: React.FC = () => {
   const { authEnabled, setupState, refreshStatus } = useAuth();
   const [desiredEnabled, setDesiredEnabled] = useState(authEnabled);
+  const [previousAuthEnabled, setPreviousAuthEnabled] = useState(authEnabled);
   const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
@@ -45,9 +46,10 @@ export const AuthSettingsCard: React.FC = () => {
     }
   }, [setupState, desiredEnabled]);
 
-  useEffect(() => {
+  if (authEnabled !== previousAuthEnabled) {
+    setPreviousAuthEnabled(authEnabled);
     setDesiredEnabled(authEnabled);
-  }, [authEnabled]);
+  }
 
   const resetForm = () => {
     setCurrentPassword('');

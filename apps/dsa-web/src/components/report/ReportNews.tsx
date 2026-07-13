@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { ParsedApiError } from '../../api/error';
 import { getParsedApiError } from '../../api/error';
 import { ApiErrorAlert, Card } from '../common';
@@ -14,39 +14,86 @@ interface ReportNewsProps {
   language?: ReportLanguage;
 }
 
+interface NewsState {
+  requestKey: string | null;
+  isLoading: boolean;
+  items: NewsIntelItem[];
+  error: ParsedApiError | null;
+}
+
 /**
  * 资讯区组件 - 终端风格
  */
 export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, language = 'zh' }) => {
   const reportLanguage = normalizeReportLanguage(language);
   const text = getReportText(reportLanguage);
-  const [isLoading, setIsLoading] = useState(false);
-  const [items, setItems] = useState<NewsIntelItem[]>([]);
-  const [error, setError] = useState<ParsedApiError | null>(null);
+  const requestKey = recordId ? `${recordId}:${limit}` : null;
+  const requestSequence = useRef(0);
+  const [newsState, setNewsState] = useState<NewsState>({
+    requestKey: null,
+    isLoading: false,
+    items: [],
+    error: null,
+  });
 
-  const fetchNews = useCallback(async () => {
-    if (!recordId) return;
-    setIsLoading(true);
-    setError(null);
+  const isCurrentRequest = newsState.requestKey === requestKey;
+  const isLoading = Boolean(recordId) && (!isCurrentRequest || newsState.isLoading);
+  const items = isCurrentRequest ? newsState.items : [];
+  const error = isCurrentRequest ? newsState.error : null;
 
+  const loadNews = useCallback(async (
+    requestId: number,
+    targetRequestKey: string,
+    targetRecordId: number,
+    targetLimit: number,
+  ) => {
     try {
-      const response = await historyApi.getNews(recordId, limit);
-      setItems(response.items || []);
+      const response = await historyApi.getNews(targetRecordId, targetLimit);
+      if (requestSequence.current === requestId) {
+        setNewsState({
+          requestKey: targetRequestKey,
+          isLoading: false,
+          items: response.items || [],
+          error: null,
+        });
+      }
     } catch (err) {
-      setError(getParsedApiError(err));
-    } finally {
-      setIsLoading(false);
+      if (requestSequence.current === requestId) {
+        setNewsState({
+          requestKey: targetRequestKey,
+          isLoading: false,
+          items: [],
+          error: getParsedApiError(err),
+        });
+      }
     }
-  }, [recordId, limit]);
+  }, []);
+
+  const fetchNews = useCallback(() => {
+    if (!recordId || !requestKey) return;
+
+    const requestId = ++requestSequence.current;
+    setNewsState((currentState) => ({
+      requestKey,
+      isLoading: true,
+      items: currentState.requestKey === requestKey ? currentState.items : [],
+      error: null,
+    }));
+    void loadNews(requestId, requestKey, recordId, limit);
+  }, [recordId, requestKey, limit, loadNews]);
 
   useEffect(() => {
-    setItems([]);
-    setError(null);
+    if (!recordId || !requestKey) return;
 
-    if (recordId) {
-      fetchNews();
-    }
-  }, [recordId, fetchNews]);
+    const requestId = ++requestSequence.current;
+    void loadNews(requestId, requestKey, recordId, limit);
+
+    return () => {
+      if (requestSequence.current === requestId) {
+        requestSequence.current += 1;
+      }
+    };
+  }, [recordId, requestKey, limit, loadNews]);
 
   if (!recordId) {
     return null;

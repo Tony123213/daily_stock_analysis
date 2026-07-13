@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: daily-stock-analysis-tony
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerContext: .
+    dockerfilePath: ./deploy/render/Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://daily-stock-analysis-tony.tony342312.chatgpt.site
+      - key: TRUST_X_FORWARDED_FOR
+        value: "true"

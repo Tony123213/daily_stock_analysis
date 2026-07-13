@@ -87,6 +87,42 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                 self.fail("未找到保存的历史记录")
             return row.id
 
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_history_detail_http_request_still_uses_fastapi_request_injection(self, mock_auth) -> None:
+        if TestClient is None or create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        record_id = self._save_history("query_detail_http_injection")
+        static_dir = Path(self._temp_dir.name) / "empty-static"
+        static_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(static_dir=static_dir))
+
+        response = client.get(f"/api/v1/history/{record_id}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["meta"]["id"], record_id)
+
+    def test_history_detail_request_keeps_user_scope_and_admin_access(self) -> None:
+        if get_history_detail is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        record_id = self._save_history("query_detail_user_scope")
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).one()
+            row.user_id = 42
+            session.commit()
+
+        user_request = MagicMock()
+        user_request.state.current_user = {"id": 7, "role": "user"}
+        with self.assertRaises(Exception) as ctx:
+            get_history_detail(str(record_id), request=user_request, db_manager=self.db)
+        self.assertEqual(getattr(ctx.exception, "status_code", None), 404)
+
+        admin_request = MagicMock()
+        admin_request.state.current_user = {"id": 7, "role": "admin"}
+        report = get_history_detail(str(record_id), request=admin_request, db_manager=self.db)
+        self.assertEqual(report.meta.id, record_id)
+
     def test_save_analysis_history_with_snapshot(self) -> None:
         """保存历史记录并写入上下文快照"""
         result = self._build_result()

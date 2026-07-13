@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiError, createParsedApiError } from '../../api/error';
 import { AuthProvider, useAuth } from '../AuthContext';
@@ -125,6 +126,56 @@ describe('AuthContext', () => {
     );
 
     await screen.findByTestId('status');
+    expect(resetDashboardState).not.toHaveBeenCalled();
+  });
+
+  it('loads the initial auth status once in StrictMode', async () => {
+    getStatus.mockResolvedValueOnce({
+      authEnabled: false,
+      loggedIn: false,
+      passwordSet: false,
+      passwordChangeable: false,
+      setupState: 'no_password',
+    });
+
+    render(
+      <StrictMode>
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>
+      </StrictMode>
+    );
+
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignores an initial auth response after unmount', async () => {
+    const status = {
+      authEnabled: true,
+      loggedIn: false,
+      passwordSet: true,
+      passwordChangeable: true,
+      setupState: 'enabled' as const,
+    };
+    let resolveStatus: (value: typeof status) => void = () => undefined;
+    const statusPromise = new Promise<typeof status>((resolve) => {
+      resolveStatus = resolve;
+    });
+    getStatus.mockReturnValueOnce(statusPromise);
+
+    const { unmount } = render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => {
+      resolveStatus(status);
+      await statusPromise;
+    });
+
     expect(resetDashboardState).not.toHaveBeenCalled();
   });
 

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [改进] 增加 Render 免费 Docker Web Service 部署适配，通过动态端口启动完整 Web/API、配置健康检查，并在首次启动时默认开启管理员密码保护。
+- [改进] 增加 Hugging Face Docker Space 部署适配，使用 7860 端口启动完整 Web/API，并在首次启动时默认开启管理员密码保护。
+
+- [改进] 增加 Sites 发布适配层，支持现有 WebUI 的 SPA 深链、只读降级和可配置 FastAPI 同源代理。
+
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 - [修复] 抽出 LiteLLM 生成参数适配层，对严格 temperature 模型按请求临时固定或省略参数，避免 GPT-5 / o 系列与 Kimi K2.6 拒绝默认温度请求。
@@ -32,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] 将 RSI 计算口径从 SMA 调整为 Wilder's EMA / SMMA，统一分析报告与告警阈值口径。
 - [改进] 大盘复盘将红绿灯与盘面温度合并为终端友好的盘面信号分数，移除色块进度条与重复温度行。
 - [改进] 大盘复盘近三日市场线索改为标题与来源链接列表，移除摘要片段，降低中英混排和误读风险。
+- [修复] Web 报告资讯切换记录时避免 effect 同步重置状态，并忽略过期请求响应，防止旧资讯覆盖当前记录。
 
 ## [3.17.1] - 2026-05-16
 

@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -600,9 +601,11 @@ describe('ChatPage', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/chat?stock=600519&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0&recordId=1']}>
-        <ChatPage />
-      </MemoryRouter>
+      <StrictMode>
+        <MemoryRouter initialEntries={['/chat?stock=600519&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0&recordId=1']}>
+          <ChatPage />
+        </MemoryRouter>
+      </StrictMode>
     );
 
     expect(await screen.findByDisplayValue('请深入分析 贵州茅台(600519)')).toBeInTheDocument();
@@ -630,6 +633,62 @@ describe('ChatPage', () => {
         expect.objectContaining({
           skillName: '趋势分析',
         }),
+      );
+    });
+  });
+
+  it('preserves manual input while report context hydration finishes', async () => {
+    const deferred = createDeferred<Awaited<ReturnType<typeof historyApi.getDetail>>>();
+    vi.mocked(historyApi.getDetail).mockImplementation(() => deferred.promise);
+
+    render(
+      <MemoryRouter initialEntries={['/chat?stock=600519&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0&recordId=1']}>
+        <ChatPage />
+      </MemoryRouter>
+    );
+
+    const input = await screen.findByDisplayValue('请深入分析 贵州茅台(600519)');
+    fireEvent.change(input, { target: { value: '只分析成交量变化' } });
+
+    deferred.resolve({
+      meta: {
+        id: 1,
+        queryId: 'q-1',
+        stockCode: '600519',
+        stockName: '贵州茅台',
+        reportType: 'detailed',
+        createdAt: '2026-03-18T08:00:00Z',
+        currentPrice: 1523.6,
+        changePct: 1.8,
+      },
+      summary: {
+        analysisSummary: '趋势延续',
+        operationAdvice: '继续观察',
+        trendPrediction: '高位震荡',
+        sentimentScore: 78,
+      },
+      strategy: {
+        stopLoss: '1450',
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('正在加载历史分析上下文；现在可直接发送追问。')).not.toBeInTheDocument();
+    });
+    expect(input).toHaveValue('只分析成交量变化');
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(mockStartStream).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '只分析成交量变化',
+          context: expect.objectContaining({
+            stock_code: '600519',
+            previous_price: 1523.6,
+          }),
+        }),
+        expect.any(Object),
       );
     });
   });
@@ -776,12 +835,18 @@ describe('ChatPage', () => {
     ];
 
     const { rerender } = render(
-      <MemoryRouter initialEntries={['/chat']}>
-        <ChatPage />
-      </MemoryRouter>
+      <StrictMode>
+        <MemoryRouter initialEntries={['/chat']}>
+          <ChatPage />
+        </MemoryRouter>
+      </StrictMode>
     );
 
     const viewport = await screen.findByTestId('chat-message-scroll');
+    await waitFor(() => {
+      expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+    });
+    vi.mocked(HTMLElement.prototype.scrollIntoView).mockClear();
     Object.defineProperty(viewport, 'scrollTop', { configurable: true, value: 0 });
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1200 });
@@ -792,18 +857,22 @@ describe('ChatPage', () => {
       ...mockStoreState.messages,
       { id: 'assistant-2', role: 'assistant', content: '新的补充分析', skillName: '趋势分析' },
     ];
+    mockStoreState.loading = true;
 
     rerender(
-      <MemoryRouter initialEntries={['/chat']}>
-        <ChatPage />
-      </MemoryRouter>
+      <StrictMode>
+        <MemoryRouter initialEntries={['/chat']}>
+          <ChatPage />
+        </MemoryRouter>
+      </StrictMode>
     );
 
     const jumpButton = await screen.findByRole('button', { name: '查看最新消息' });
     expect(jumpButton).toBeInTheDocument();
+    expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
 
     fireEvent.click(jumpButton);
 
-    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth' });
   });
 });

@@ -25,6 +25,9 @@ import type {
 } from '../types/portfolio';
 
 const PIE_COLORS = ['#00d4ff', '#00ff88', '#ffaa00', '#ff7a45', '#7f8cff', '#ff4466'];
+const PIE_OTHER_COLOR = '#64748b';
+const PIE_ITEM_LIMIT = 6;
+const PIE_PERCENT_TOTAL = 100;
 const DEFAULT_PAGE_SIZE = 20;
 const FALLBACK_BROKERS: PortfolioImportBrokerItem[] = [
   { broker: 'huatai', aliases: [], displayName: '华泰' },
@@ -53,6 +56,12 @@ type FxRefreshFeedback = {
 type FxRefreshContext = {
   viewKey: string;
   requestId: number;
+};
+
+type ConcentrationPieItem = {
+  name: string;
+  value: number;
+  isOther: boolean;
 };
 
 type PortfolioAlertVariant = 'info' | 'success' | 'warning' | 'danger';
@@ -182,6 +191,71 @@ function getCsvCommitVariant(result: PortfolioImportCommitResponse, isDryRun: bo
   return result.failedCount > 0 || result.duplicateCount > 0 ? 'warning' : 'success';
 }
 
+function roundPiePercent(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function buildConcentrationPieData(
+  items: Array<{ name: string; weightPct: number }>,
+): ConcentrationPieItem[] {
+  const leadingItems = items
+    .map((item, index) => ({
+      name: item.name.trim() || '未分类',
+      value: Number(item.weightPct),
+      index,
+    }))
+    .filter((item) => Number.isFinite(item.value) && item.value > 0)
+    .sort((left, right) => right.value - left.value || left.index - right.index)
+    .slice(0, PIE_ITEM_LIMIT)
+    .map((item) => ({
+      name: item.name,
+      value: Math.min(item.value, PIE_PERCENT_TOTAL),
+      isOther: false,
+    }));
+
+  if (leadingItems.length === 0) return [];
+
+  const leadingTotal = leadingItems.reduce((total, item) => total + item.value, 0);
+  const pieItems: ConcentrationPieItem[] = leadingTotal > PIE_PERCENT_TOTAL
+    ? leadingItems.map((item) => ({
+        ...item,
+        value: (item.value / leadingTotal) * PIE_PERCENT_TOTAL,
+      }))
+    : [
+        ...leadingItems,
+        {
+          name: '其他',
+          value: PIE_PERCENT_TOTAL - leadingTotal,
+          isOther: true,
+        },
+      ];
+
+  const roundedItems = pieItems.map((item) => ({
+    ...item,
+    value: roundPiePercent(item.value),
+  }));
+  const roundedTotal = roundedItems.reduce((total, item) => total + item.value, 0);
+  const correction = roundPiePercent(PIE_PERCENT_TOTAL - roundedTotal);
+
+  if (correction !== 0) {
+    const otherIndex = roundedItems.findIndex((item) => item.isOther);
+    const correctionIndex = otherIndex >= 0
+      ? otherIndex
+      : roundedItems.reduce(
+          (largestIndex, item, index, allItems) => (
+            item.value > allItems[largestIndex].value ? index : largestIndex
+          ),
+          0,
+        );
+    roundedItems[correctionIndex] = {
+      ...roundedItems[correctionIndex],
+      value: roundPiePercent(roundedItems[correctionIndex].value + correction),
+    };
+  }
+
+  return roundedItems.filter((item) => item.value > 0);
+}
+
 const PortfolioPage: React.FC = () => {
   // Set page title
   useEffect(() => {
@@ -266,6 +340,8 @@ const PortfolioPage: React.FC = () => {
   const queryAccountId = selectedAccount === 'all' ? undefined : selectedAccount;
   const refreshViewKey = `${selectedAccount === 'all' ? 'all' : `account:${selectedAccount}`}:cost:${costMethod}`;
   const refreshContextRef = useRef<FxRefreshContext>({ viewKey: refreshViewKey, requestId: 0 });
+  const snapshotRequestIdRef = useRef(0);
+  const eventRequestIdRef = useRef(0);
   const hasAccounts = accounts.length > 0;
   const writableAccount = selectedAccount === 'all' ? undefined : accounts.find((item) => item.id === selectedAccount);
   const writableAccountId = writableAccount?.id;
@@ -284,9 +360,25 @@ const PortfolioPage: React.FC = () => {
     );
   };
 
-  const loadAccounts = useCallback(async () => {
+  const cancelFxRefreshForView = (
+    nextAccount: AccountOption,
+    nextCostMethod: PortfolioCostMethod,
+  ) => {
+    const nextViewKey = `${nextAccount === 'all' ? 'all' : `account:${nextAccount}`}:cost:${nextCostMethod}`;
+    if (nextViewKey === refreshViewKey) return;
+
+    refreshContextRef.current = {
+      viewKey: nextViewKey,
+      requestId: refreshContextRef.current.requestId + 1,
+    };
+    setFxRefreshing(false);
+    setFxRefreshFeedback(null);
+  };
+
+  const loadAccounts = useCallback(async (isRequestCurrent: () => boolean = () => true) => {
     try {
       const response = await portfolioApi.getAccounts(false);
+      if (!isRequestCurrent()) return;
       const items = response.accounts || [];
       setAccounts(items);
       setSelectedAccount((prev) => {
@@ -296,37 +388,47 @@ const PortfolioPage: React.FC = () => {
       });
       if (items.length === 0) setShowCreateAccount(true);
     } catch (err) {
+      if (!isRequestCurrent()) return;
       setError(getParsedApiError(err));
     }
   }, []);
 
-  const loadBrokers = useCallback(async () => {
+  const loadBrokers = useCallback(async (isRequestCurrent: () => boolean = () => true) => {
     try {
       const response = await portfolioApi.listImportBrokers();
+      if (!isRequestCurrent()) return;
       const brokerItems = response.brokers || [];
       if (brokerItems.length === 0) {
         setBrokers(FALLBACK_BROKERS);
         setBrokerLoadWarning('券商列表接口返回为空，已回退为内置券商列表（华泰/中信/招商）。');
-        if (!FALLBACK_BROKERS.some((item) => item.broker === selectedBroker)) {
-          setSelectedBroker(FALLBACK_BROKERS[0].broker);
-        }
+        setSelectedBroker((current) => (
+          FALLBACK_BROKERS.some((item) => item.broker === current)
+            ? current
+            : FALLBACK_BROKERS[0].broker
+        ));
         return;
       }
       setBrokers(brokerItems);
       setBrokerLoadWarning(null);
-      if (!brokerItems.some((item) => item.broker === selectedBroker)) {
-        setSelectedBroker(brokerItems[0].broker);
-      }
+      setSelectedBroker((current) => (
+        brokerItems.some((item) => item.broker === current) ? current : brokerItems[0].broker
+      ));
     } catch {
+      if (!isRequestCurrent()) return;
       setBrokers(FALLBACK_BROKERS);
       setBrokerLoadWarning('券商列表接口不可用，已回退为内置券商列表（华泰/中信/招商）。');
-      if (!FALLBACK_BROKERS.some((item) => item.broker === selectedBroker)) {
-        setSelectedBroker(FALLBACK_BROKERS[0].broker);
-      }
+      setSelectedBroker((current) => (
+        FALLBACK_BROKERS.some((item) => item.broker === current)
+          ? current
+          : FALLBACK_BROKERS[0].broker
+      ));
     }
-  }, [selectedBroker]);
+  }, []);
 
-  const loadSnapshotAndRisk = useCallback(async () => {
+  const loadSnapshotAndRisk = useCallback(async (isRequestCurrent: () => boolean = () => true) => {
+    const requestId = snapshotRequestIdRef.current + 1;
+    snapshotRequestIdRef.current = requestId;
+    const isLatestRequest = () => isRequestCurrent() && snapshotRequestIdRef.current === requestId;
     setIsLoading(true);
     setRiskWarning(null);
     try {
@@ -334,6 +436,7 @@ const PortfolioPage: React.FC = () => {
         accountId: queryAccountId,
         costMethod,
       });
+      if (!isLatestRequest()) return;
       setSnapshot(snapshotData);
       setError(null);
 
@@ -342,22 +445,30 @@ const PortfolioPage: React.FC = () => {
           accountId: queryAccountId,
           costMethod,
         });
+        if (!isLatestRequest()) return;
         setRisk(riskData);
       } catch (riskErr) {
+        if (!isLatestRequest()) return;
         setRisk(null);
         const parsed = getParsedApiError(riskErr);
         setRiskWarning(parsed.message || '风险数据获取失败，已降级为仅展示快照数据。');
       }
     } catch (err) {
+      if (!isLatestRequest()) return;
       setSnapshot(null);
       setRisk(null);
       setError(getParsedApiError(err));
     } finally {
-      setIsLoading(false);
+      if (isLatestRequest()) {
+        setIsLoading(false);
+      }
     }
   }, [queryAccountId, costMethod]);
 
-  const loadEventsPage = useCallback(async (page: number) => {
+  const loadEventsPage = useCallback(async (page: number, isRequestCurrent: () => boolean = () => true) => {
+    const requestId = eventRequestIdRef.current + 1;
+    eventRequestIdRef.current = requestId;
+    const isLatestRequest = () => isRequestCurrent() && eventRequestIdRef.current === requestId;
     setEventLoading(true);
     try {
       if (eventType === 'trade') {
@@ -370,6 +481,7 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isLatestRequest()) return;
         setTradeEvents(response.items || []);
         setEventTotal(response.total || 0);
       } else if (eventType === 'cash') {
@@ -381,6 +493,7 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isLatestRequest()) return;
         setCashEvents(response.items || []);
         setEventTotal(response.total || 0);
       } else {
@@ -393,13 +506,17 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isLatestRequest()) return;
         setCorporateEvents(response.items || []);
         setEventTotal(response.total || 0);
       }
     } catch (err) {
+      if (!isLatestRequest()) return;
       setError(getParsedApiError(err));
     } finally {
-      setEventLoading(false);
+      if (isLatestRequest()) {
+        setEventLoading(false);
+      }
     }
   }, [
     eventActionType,
@@ -412,8 +529,8 @@ const PortfolioPage: React.FC = () => {
     queryAccountId,
   ]);
 
-  const loadEvents = useCallback(async () => {
-    await loadEventsPage(eventPage);
+  const loadEvents = useCallback(async (isRequestCurrent: () => boolean = () => true) => {
+    await loadEventsPage(eventPage, isRequestCurrent);
   }, [eventPage, loadEventsPage]);
 
   const refreshPortfolioData = useCallback(async (page = eventPage) => {
@@ -421,36 +538,49 @@ const PortfolioPage: React.FC = () => {
   }, [eventPage, loadEventsPage, loadSnapshotAndRisk]);
 
   useEffect(() => {
-    void loadAccounts();
-    void loadBrokers();
+    let active = true;
+
+    queueMicrotask(() => {
+      if (!active) return;
+      const isRequestCurrent = () => active;
+      void Promise.all([
+        loadAccounts(isRequestCurrent),
+        loadBrokers(isRequestCurrent),
+      ]);
+    });
+
+    return () => {
+      active = false;
+    };
   }, [loadAccounts, loadBrokers]);
 
   useEffect(() => {
-    void loadSnapshotAndRisk();
+    let isActive = true;
+
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadSnapshotAndRisk(() => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
+    };
   }, [loadSnapshotAndRisk]);
 
   useEffect(() => {
-    void loadEvents();
-  }, [loadEvents]);
+    let isActive = true;
 
-  useEffect(() => {
-    refreshContextRef.current = {
-      viewKey: refreshViewKey,
-      requestId: refreshContextRef.current.requestId + 1,
+    queueMicrotask(() => {
+      if (isActive) {
+        void loadEvents(() => isActive);
+      }
+    });
+
+    return () => {
+      isActive = false;
     };
-    setFxRefreshing(false);
-    setFxRefreshFeedback(null);
-  }, [refreshViewKey]);
-
-  useEffect(() => {
-    setEventPage(1);
-  }, [eventType, queryAccountId, eventDateFrom, eventDateTo, eventSymbol, eventSide, eventDirection, eventActionType]);
-
-  useEffect(() => {
-    if (!writeBlocked) {
-      setWriteWarning(null);
-    }
-  }, [writeBlocked]);
+  }, [loadEvents]);
 
   const positionRows: FlatPosition[] = useMemo(() => {
     if (!snapshot) return [];
@@ -470,26 +600,18 @@ const PortfolioPage: React.FC = () => {
 
   const sectorPieData = useMemo(() => {
     const sectors = risk?.sectorConcentration?.topSectors || [];
-    return sectors
-      .slice(0, 6)
-      .map((item) => ({
-        name: item.sector,
-        value: Number(item.weightPct || 0),
-      }))
-      .filter((item) => item.value > 0);
+    return buildConcentrationPieData(
+      sectors.map((item) => ({ name: item.sector, weightPct: item.weightPct })),
+    );
   }, [risk]);
 
   const positionFallbackPieData = useMemo(() => {
     if (!risk?.concentration?.topPositions?.length) {
       return [];
     }
-    return risk.concentration.topPositions
-      .slice(0, 6)
-      .map((item) => ({
-        name: item.symbol,
-        value: Number(item.weightPct || 0),
-      }))
-      .filter((item) => item.value > 0);
+    return buildConcentrationPieData(
+      risk.concentration.topPositions.map((item) => ({ name: item.symbol, weightPct: item.weightPct })),
+    );
   }, [risk]);
 
   const concentrationPieData = sectorPieData.length > 0 ? sectorPieData : positionFallbackPieData;
@@ -662,7 +784,9 @@ const PortfolioPage: React.FC = () => {
         baseCurrency: accountForm.baseCurrency.trim() || 'CNY',
       });
       await loadAccounts();
+      cancelFxRefreshForView(created.id, costMethod);
       setSelectedAccount(created.id);
+      setEventPage(1);
       setShowCreateAccount(false);
       setWriteWarning(null);
       setAccountForm({
@@ -799,7 +923,13 @@ const PortfolioPage: React.FC = () => {
                 <p className="text-xs text-secondary mb-1">账户视图</p>
                 <select
                   value={String(selectedAccount)}
-                  onChange={(e) => setSelectedAccount(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextAccount = e.target.value === 'all' ? 'all' : Number(e.target.value);
+                    cancelFxRefreshForView(nextAccount, costMethod);
+                    if (nextAccount !== 'all') setWriteWarning(null);
+                    setSelectedAccount(nextAccount);
+                    setEventPage(1);
+                  }}
                   className={PORTFOLIO_SELECT_CLASS}
                 >
                   <option value="all">全部账户</option>
@@ -814,7 +944,11 @@ const PortfolioPage: React.FC = () => {
                 <p className="text-xs text-secondary mb-1">成本口径</p>
                 <select
                   value={costMethod}
-                  onChange={(e) => setCostMethod(e.target.value as PortfolioCostMethod)}
+                  onChange={(e) => {
+                    const nextCostMethod = e.target.value as PortfolioCostMethod;
+                    cancelFxRefreshForView(selectedAccount, nextCostMethod);
+                    setCostMethod(nextCostMethod);
+                  }}
                   className={PORTFOLIO_SELECT_CLASS}
                 >
                   <option value="fifo">先进先出（FIFO）</option>
@@ -1056,11 +1190,14 @@ const PortfolioPage: React.FC = () => {
                 <PieChart>
                   <Pie data={concentrationPieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90}>
                     {concentrationPieData.map((entry, index) => (
-                      <Cell key={`cell-${entry.name}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
+                      <Cell
+                        key={`cell-${entry.isOther ? 'other' : index}-${entry.name}`}
+                        fill={entry.isOther ? PIE_OTHER_COLOR : PIE_COLORS[index % PIE_COLORS.length]}
+                      />
                     ))}
                   </Pie>
                   <Tooltip formatter={(value) => `${Number(value).toFixed(2)}%`} />
-                  <Legend />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', lineHeight: '20px' }} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
@@ -1255,7 +1392,10 @@ const PortfolioPage: React.FC = () => {
           <h3 className="text-sm font-semibold text-foreground mb-3">事件记录</h3>
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
-              <select className={PORTFOLIO_SELECT_CLASS} value={eventType} onChange={(e) => setEventType(e.target.value as EventType)}>
+              <select className={PORTFOLIO_SELECT_CLASS} value={eventType} onChange={(e) => {
+                setEventType(e.target.value as EventType);
+                setEventPage(1);
+              }}>
                 <option value="trade">交易流水</option>
                 <option value="cash">资金流水</option>
                 <option value="corporate">公司行为</option>
@@ -1265,15 +1405,27 @@ const PortfolioPage: React.FC = () => {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateFrom} onChange={(e) => setEventDateFrom(e.target.value)} />
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateTo} onChange={(e) => setEventDateTo(e.target.value)} />
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateFrom} onChange={(e) => {
+                setEventDateFrom(e.target.value);
+                setEventPage(1);
+              }} />
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateTo} onChange={(e) => {
+                setEventDateTo(e.target.value);
+                setEventPage(1);
+              }} />
             </div>
             {(eventType === 'trade' || eventType === 'corporate') ? (
               <input className={PORTFOLIO_INPUT_CLASS} placeholder="按股票代码筛选" value={eventSymbol}
-                onChange={(e) => setEventSymbol(e.target.value)} />
+                onChange={(e) => {
+                  setEventSymbol(e.target.value);
+                  setEventPage(1);
+                }} />
             ) : null}
             {eventType === 'trade' ? (
-              <select className={PORTFOLIO_SELECT_CLASS} value={eventSide} onChange={(e) => setEventSide(e.target.value as '' | PortfolioSide)}>
+              <select className={PORTFOLIO_SELECT_CLASS} value={eventSide} onChange={(e) => {
+                setEventSide(e.target.value as '' | PortfolioSide);
+                setEventPage(1);
+              }}>
                 <option value="">全部买卖方向</option>
                 <option value="buy">买入</option>
                 <option value="sell">卖出</option>
@@ -1281,7 +1433,10 @@ const PortfolioPage: React.FC = () => {
             ) : null}
             {eventType === 'cash' ? (
               <select className={PORTFOLIO_SELECT_CLASS} value={eventDirection}
-                onChange={(e) => setEventDirection(e.target.value as '' | PortfolioCashDirection)}>
+                onChange={(e) => {
+                  setEventDirection(e.target.value as '' | PortfolioCashDirection);
+                  setEventPage(1);
+                }}>
                 <option value="">全部资金方向</option>
                 <option value="in">流入</option>
                 <option value="out">流出</option>
@@ -1289,7 +1444,10 @@ const PortfolioPage: React.FC = () => {
             ) : null}
             {eventType === 'corporate' ? (
               <select className={PORTFOLIO_SELECT_CLASS} value={eventActionType}
-                onChange={(e) => setEventActionType(e.target.value as '' | PortfolioCorporateActionType)}>
+                onChange={(e) => {
+                  setEventActionType(e.target.value as '' | PortfolioCorporateActionType);
+                  setEventPage(1);
+                }}>
                 <option value="">全部公司行为</option>
                 <option value="cash_dividend">现金分红</option>
                 <option value="split_adjustment">拆并股调整</option>

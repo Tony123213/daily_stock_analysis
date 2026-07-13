@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AlertsPage from '../AlertsPage';
 
@@ -203,6 +204,7 @@ describe('AlertsPage', () => {
 
     render(<AlertsPage />);
 
+    await waitFor(() => expect(listRules).toHaveBeenCalledTimes(1));
     fireEvent.change(screen.getByLabelText('启停状态'), { target: { value: 'disabled' } });
     await waitFor(() => expect(listRules).toHaveBeenCalledTimes(2));
 
@@ -212,6 +214,46 @@ describe('AlertsPage', () => {
     initialRequest.resolve({ items: [staleRule], total: 1, page: 1, pageSize: 20 });
     await waitFor(() => expect(screen.queryByText('旧筛选规则')).not.toBeInTheDocument());
     expect(screen.getByText('停用规则')).toBeInTheDocument();
+  });
+
+  it('loads dependent alert data once after rules in StrictMode', async () => {
+    const rulesRequest = createDeferred<{ items: Array<typeof rule>; total: number; page: number; pageSize: number }>();
+    listRules.mockReset().mockReturnValueOnce(rulesRequest.promise);
+
+    render(
+      <StrictMode>
+        <AlertsPage />
+      </StrictMode>
+    );
+
+    await waitFor(() => expect(listRules).toHaveBeenCalledTimes(1));
+    expect(listTriggers).not.toHaveBeenCalled();
+    expect(listNotifications).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rulesRequest.resolve({ items: [rule], total: 1, page: 1, pageSize: 20 });
+      await rulesRequest.promise;
+    });
+
+    await waitFor(() => expect(listTriggers).toHaveBeenCalledTimes(1));
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load dependent alert data when the rules response arrives after unmount', async () => {
+    const rulesRequest = createDeferred<{ items: Array<typeof rule>; total: number; page: number; pageSize: number }>();
+    listRules.mockReset().mockReturnValueOnce(rulesRequest.promise);
+
+    const { unmount } = render(<AlertsPage />);
+
+    await waitFor(() => expect(listRules).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => {
+      rulesRequest.resolve({ items: [rule], total: 1, page: 1, pageSize: 20 });
+      await rulesRequest.promise;
+    });
+
+    expect(listTriggers).not.toHaveBeenCalled();
+    expect(listNotifications).not.toHaveBeenCalled();
   });
 
   it('renders API errors through ApiErrorAlert', async () => {

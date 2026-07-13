@@ -1,4 +1,5 @@
 import type React from 'react';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiError, createParsedApiError } from '../../api/error';
@@ -67,10 +68,12 @@ vi.mock('../../api/portfolio', () => ({
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PieChart: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Pie: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Pie: ({ children, data }: { children: React.ReactNode; data: unknown[] }) => (
+    <div data-testid="concentration-pie" data-items={JSON.stringify(data)}>{children}</div>
+  ),
   Tooltip: () => null,
   Legend: () => null,
-  Cell: () => null,
+  Cell: ({ fill }: { fill: string }) => <span data-testid="concentration-pie-cell" data-fill={fill} />,
 }));
 
 type AccountItem = {
@@ -194,6 +197,11 @@ async function waitForInitialLoad() {
   await waitFor(() => expect(listTrades).toHaveBeenCalledTimes(1));
 }
 
+function readConcentrationPieData(): Array<{ name: string; value: number; isOther: boolean }> {
+  const serialized = screen.getByTestId('concentration-pie').getAttribute('data-items');
+  return JSON.parse(serialized || '[]');
+}
+
 describe('PortfolioPage FX refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -243,6 +251,298 @@ describe('PortfolioPage FX refresh', () => {
 
     expect(await screen.findByText('过期')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '刷新汇率' })).toBeInTheDocument();
+  });
+
+  it('adds an other slice so top-six sector weights retain their true percentages', async () => {
+    const risk = makeRisk();
+    getRisk.mockResolvedValueOnce({
+      ...risk,
+      sectorConcentration: {
+        ...risk.sectorConcentration,
+        topSectors: [
+          { sector: '金融', marketValueBase: 30, weightPct: 30, symbolCount: 1, isAlert: false },
+          { sector: '科技', marketValueBase: 20, weightPct: 20, symbolCount: 1, isAlert: false },
+          { sector: '消费', marketValueBase: 10, weightPct: 10, symbolCount: 1, isAlert: false },
+          { sector: '医药', marketValueBase: 8, weightPct: 8, symbolCount: 1, isAlert: false },
+          { sector: '能源', marketValueBase: 7, weightPct: 7, symbolCount: 1, isAlert: false },
+          { sector: '工业', marketValueBase: 5, weightPct: 5, symbolCount: 1, isAlert: false },
+          { sector: '材料', marketValueBase: 4, weightPct: 4, symbolCount: 1, isAlert: false },
+        ],
+      },
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const pieData = readConcentrationPieData();
+    expect(pieData.map((item) => [item.name, item.value])).toEqual([
+      ['金融', 30],
+      ['科技', 20],
+      ['消费', 10],
+      ['医药', 8],
+      ['能源', 7],
+      ['工业', 5],
+      ['其他', 20],
+    ]);
+    expect(pieData.reduce((total, item) => total + item.value, 0)).toBe(100);
+    expect(screen.getAllByTestId('concentration-pie-cell').map((cell) => cell.getAttribute('data-fill'))).toEqual([
+      '#00d4ff',
+      '#00ff88',
+      '#ffaa00',
+      '#ff7a45',
+      '#7f8cff',
+      '#ff4466',
+      '#64748b',
+    ]);
+  });
+
+  it('assigns the visible rounding remainder to other', async () => {
+    const risk = makeRisk();
+    getRisk.mockResolvedValueOnce({
+      ...risk,
+      sectorConcentration: {
+        ...risk.sectorConcentration,
+        topSectors: ['A', 'B', 'C'].map((sector) => ({
+          sector,
+          marketValueBase: 1,
+          weightPct: 33.333,
+          symbolCount: 1,
+          isAlert: false,
+        })),
+      },
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const pieData = readConcentrationPieData();
+    expect(pieData.map((item) => item.value)).toEqual([33.33, 33.33, 33.33, 0.01]);
+    expect(pieData.at(-1)).toEqual({ name: '其他', value: 0.01, isOther: true });
+    expect(pieData.reduce((total, item) => total + item.value, 0)).toBe(100);
+  });
+
+  it('falls back to bounded position weights when sector weights are invalid', async () => {
+    const risk = makeRisk();
+    getRisk.mockResolvedValueOnce({
+      ...risk,
+      concentration: {
+        ...risk.concentration,
+        topPositions: [
+          { symbol: 'AAPL', marketValueBase: 80, weightPct: 80, isAlert: false },
+          { symbol: 'MSFT', marketValueBase: 40, weightPct: 40, isAlert: false },
+          { symbol: 'BAD_INF', marketValueBase: 1, weightPct: Number.POSITIVE_INFINITY, isAlert: false },
+          { symbol: 'BAD_NEGATIVE', marketValueBase: 1, weightPct: -5, isAlert: false },
+        ],
+      },
+      sectorConcentration: {
+        ...risk.sectorConcentration,
+        topSectors: [
+          { sector: '无效', marketValueBase: 1, weightPct: Number.NaN, symbolCount: 1, isAlert: false },
+        ],
+      },
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const pieData = readConcentrationPieData();
+    expect(pieData).toEqual([
+      { name: 'AAPL', value: 66.67, isOther: false },
+      { name: 'MSFT', value: 33.33, isOther: false },
+    ]);
+    expect(pieData.reduce((total, item) => total + item.value, 0)).toBe(100);
+    expect(screen.getByText('展示口径: 个股维度（降级显示）')).toBeInTheDocument();
+  });
+
+  it('starts account and broker metadata loading once and in parallel under StrictMode', async () => {
+    const accountsRequest = deferredPromise<ReturnType<typeof makeAccounts>>();
+    const brokersRequest = deferredPromise<{
+      brokers: Array<{ broker: string; aliases: string[]; displayName: string }>;
+    }>();
+    getAccounts.mockImplementationOnce(() => accountsRequest.promise);
+    listImportBrokers.mockImplementationOnce(() => brokersRequest.promise);
+
+    render(
+      <StrictMode>
+        <PortfolioPage />
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(getAccounts).toHaveBeenCalledTimes(1);
+      expect(listImportBrokers).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      accountsRequest.resolve(makeAccounts());
+      brokersRequest.resolve({
+        brokers: [{ broker: 'huatai', aliases: [], displayName: '华泰' }],
+      });
+      await Promise.all([accountsRequest.promise, brokersRequest.promise]);
+    });
+  });
+
+  it('keeps the built-in broker fallback when initial metadata is empty', async () => {
+    listImportBrokers.mockResolvedValueOnce({ brokers: [] });
+
+    render(<PortfolioPage />);
+
+    expect(await screen.findByText(/券商列表接口返回为空/)).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /citic/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /cmb/ })).toBeInTheDocument();
+  });
+
+  it('loads the initial snapshot and risk once in StrictMode', async () => {
+    render(
+      <StrictMode>
+        <PortfolioPage />
+      </StrictMode>,
+    );
+
+    await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getRisk).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not let an older account snapshot load risk or replace the latest snapshot', async () => {
+    const oldSnapshot = deferredPromise<ReturnType<typeof makeSnapshot>>();
+    getAccounts.mockResolvedValueOnce(makeAccounts([{ id: 1, name: 'Main' }, { id: 2, name: 'Alt' }]));
+    getSnapshot
+      .mockResolvedValueOnce(makeSnapshot({ accountCount: 2 }))
+      .mockReturnValueOnce(oldSnapshot.promise)
+      .mockResolvedValueOnce(makeSnapshot({ accountId: 2, positions: [{
+        symbol: 'NEW', market: 'us', currency: 'USD', quantity: 1, avgCost: 100,
+        totalCost: 100, lastPrice: 100, marketValueBase: 100, unrealizedPnlBase: 0,
+        unrealizedPnlPct: 0, valuationCurrency: 'USD', priceSource: 'history_close',
+        priceDate: '2026-03-19', priceStale: false, priceAvailable: true,
+      }] }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const accountSelect = screen.getAllByRole('combobox')[0];
+    fireEvent.change(accountSelect, { target: { value: '1' } });
+    await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(2));
+    fireEvent.change(accountSelect, { target: { value: '2' } });
+
+    expect(await screen.findByText('NEW')).toBeInTheDocument();
+    await waitFor(() => expect(getRisk).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      oldSnapshot.resolve(makeSnapshot({ accountId: 1, positions: [{
+        symbol: 'OLD', market: 'us', currency: 'USD', quantity: 1, avgCost: 100,
+        totalCost: 100, lastPrice: 100, marketValueBase: 100, unrealizedPnlBase: 0,
+        unrealizedPnlPct: 0, valuationCurrency: 'USD', priceSource: 'history_close',
+        priceDate: '2026-03-19', priceStale: false, priceAvailable: true,
+      }] }));
+      await oldSnapshot.promise;
+    });
+
+    expect(getRisk).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('OLD')).not.toBeInTheDocument();
+    expect(screen.getByText('NEW')).toBeInTheDocument();
+  });
+
+  it('does not load risk when the snapshot resolves after unmount', async () => {
+    const pendingSnapshot = deferredPromise<ReturnType<typeof makeSnapshot>>();
+    getSnapshot.mockReturnValueOnce(pendingSnapshot.promise);
+
+    const { unmount } = render(<PortfolioPage />);
+    await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(1));
+    unmount();
+
+    await act(async () => {
+      pendingSnapshot.resolve(makeSnapshot());
+      await pendingSnapshot.promise;
+    });
+
+    expect(getRisk).not.toHaveBeenCalled();
+  });
+
+  it('resets event pagination in the same update as filter and account changes', async () => {
+    getAccounts.mockResolvedValueOnce(makeAccounts([{ id: 1, name: 'Main' }, { id: 2, name: 'Alt' }]));
+    listTrades.mockImplementation(async (params: { page: number }) => ({
+      items: [],
+      total: 40,
+      page: params.page,
+      pageSize: 20,
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+    expect(listTrades).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(listTrades).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    fireEvent.change(screen.getByPlaceholderText('按股票代码筛选'), { target: { value: 'AAPL' } });
+    await waitFor(() => expect(listTrades).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1,
+      symbol: 'AAPL',
+    })));
+    expect(listTrades).not.toHaveBeenCalledWith(expect.objectContaining({ page: 2, symbol: 'AAPL' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(listTrades).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 2,
+      symbol: 'AAPL',
+    })));
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '1' } });
+    await waitFor(() => expect(listTrades).toHaveBeenLastCalledWith(expect.objectContaining({
+      accountId: 1,
+      page: 1,
+      symbol: 'AAPL',
+    })));
+  });
+
+  it('loads the initial event list once in StrictMode', async () => {
+    render(
+      <StrictMode>
+        <PortfolioPage />
+      </StrictMode>,
+    );
+
+    await waitFor(() => expect(listTrades).toHaveBeenCalledTimes(1));
+    expect(listCashLedger).not.toHaveBeenCalled();
+    expect(listCorporateActions).not.toHaveBeenCalled();
+  });
+
+  it('ignores an older event response after switching event type', async () => {
+    const oldTrades = deferredPromise<{ items: []; total: number; page: number; pageSize: number }>();
+    listTrades.mockReturnValueOnce(oldTrades.promise);
+
+    render(<PortfolioPage />);
+    await waitFor(() => expect(listTrades).toHaveBeenCalledTimes(1));
+
+    const eventTypeSelect = screen.getByRole('option', { name: '资金流水' }).closest('select');
+    expect(eventTypeSelect).not.toBeNull();
+    fireEvent.change(eventTypeSelect as HTMLSelectElement, { target: { value: 'cash' } });
+    await waitFor(() => expect(listCashLedger).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+
+    await act(async () => {
+      oldTrades.resolve({ items: [], total: 40, page: 1, pageSize: 20 });
+      await oldTrades.promise;
+    });
+
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+    expect(listCashLedger).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an event response that arrives after unmount', async () => {
+    const pendingTrades = deferredPromise<{ items: []; total: number; page: number; pageSize: number }>();
+    listTrades.mockReturnValueOnce(pendingTrades.promise);
+
+    const { unmount } = render(<PortfolioPage />);
+    await waitFor(() => expect(listTrades).toHaveBeenCalledTimes(1));
+    unmount();
+
+    await act(async () => {
+      pendingTrades.resolve({ items: [], total: 40, page: 1, pageSize: 20 });
+      await pendingTrades.promise;
+    });
+
+    expect(listCashLedger).not.toHaveBeenCalled();
+    expect(listCorporateActions).not.toHaveBeenCalled();
   });
 
   it('refreshes FX for a single selected account and only reloads snapshot/risk', async () => {
@@ -516,6 +816,38 @@ describe('PortfolioPage FX refresh', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(snapshotCallsAfterSwitch);
     expect(getRisk).toHaveBeenCalledTimes(riskCallsAfterSwitch);
     expect(screen.queryByText('汇率已刷新，共更新 1 对。')).not.toBeInTheDocument();
+  });
+
+  it('clears completed FX refresh feedback when switching portfolio view', async () => {
+    render(<PortfolioPage />);
+
+    await waitForInitialLoad();
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }));
+    expect(await screen.findByText('汇率已刷新，共更新 1 对。')).toBeInTheDocument();
+
+    const costMethodSelect = screen.getAllByRole('combobox')[1];
+    fireEvent.change(costMethodSelect, { target: { value: 'avg' } });
+
+    expect(screen.queryByText('汇率已刷新，共更新 1 对。')).not.toBeInTheDocument();
+  });
+
+  it('clears the read-only write warning after selecting a concrete account', async () => {
+    render(<PortfolioPage />);
+
+    await waitForInitialLoad();
+
+    const tradeSubmitButton = screen.getByRole('button', { name: '提交交易' });
+    fireEvent.submit(tradeSubmitButton.closest('form')!);
+
+    expect(await screen.findByText('请先在右上角选择具体账户，再进行录入或导入提交。')).toBeInTheDocument();
+    expect(createTrade).not.toHaveBeenCalled();
+
+    const accountSelect = screen.getAllByRole('combobox')[0];
+    fireEvent.change(accountSelect, { target: { value: '1' } });
+
+    expect(screen.queryByText('请先在右上角选择具体账户，再进行录入或导入提交。')).not.toBeInTheDocument();
+    expect(tradeSubmitButton).not.toBeDisabled();
   });
 
   it('drops late FX refresh results after switching cost method', async () => {

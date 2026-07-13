@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { historyApi } from '../../../api/history';
 import { ReportNews } from '../ReportNews';
@@ -85,5 +85,40 @@ describe('ReportNews', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
 
     expect(await screen.findByText('重试成功')).toBeInTheDocument();
+  });
+
+  it('ignores an outdated response after the record changes', async () => {
+    let resolveFirst!: (value: Awaited<ReturnType<typeof historyApi.getNews>>) => void;
+    let resolveSecond!: (value: Awaited<ReturnType<typeof historyApi.getNews>>) => void;
+    const firstResponse = new Promise<Awaited<ReturnType<typeof historyApi.getNews>>>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondResponse = new Promise<Awaited<ReturnType<typeof historyApi.getNews>>>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    vi.mocked(historyApi.getNews)
+      .mockReturnValueOnce(firstResponse)
+      .mockReturnValueOnce(secondResponse);
+
+    const { rerender } = render(<ReportNews recordId={1} />);
+    rerender(<ReportNews recordId={2} />);
+
+    await act(async () => {
+      resolveSecond({
+        total: 1,
+        items: [{ title: 'Current record news', snippet: '', url: '' }],
+      });
+    });
+    expect(await screen.findByText('Current record news')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveFirst({
+        total: 1,
+        items: [{ title: 'Outdated record news', snippet: '', url: '' }],
+      });
+    });
+    expect(screen.queryByText('Outdated record news')).not.toBeInTheDocument();
+    expect(screen.getByText('Current record news')).toBeInTheDocument();
   });
 });
