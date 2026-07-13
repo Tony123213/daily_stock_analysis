@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [改进] 增加 Render 免费 Docker Web Service 部署适配，通过动态端口启动完整 Web/API、配置健康检查，并在首次启动时默认开启管理员密码保护。
+- [改进] 增加 Hugging Face Docker Space 部署适配，使用 7860 端口启动完整 Web/API，并在首次启动时默认开启管理员密码保护。
+
 - [改进] 增加 Sites 发布适配层，支持现有 WebUI 的 SPA 深链、只读降级和可配置 FastAPI 同源代理。
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
